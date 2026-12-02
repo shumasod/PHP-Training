@@ -24,7 +24,18 @@ Laravel の Mailable / Notification / キューを使ったメール送信の練
 cp Mailble/.env.example .env
 ```
 
-`MAIL_USERNAME` と `MAIL_PASSWORD` を埋めてください。
+`MAIL_USERNAME`、`MAIL_PASSWORD`、`MAIL_NOTIFICATION_TO` を埋めてください。
+
+`MAIL_NOTIFICATION_TO` は通知メールの送信先です。以前はリクエストの
+`recipient_email` をそのまま宛先にしていたため、誰でも任意のアドレスへ
+送れるオープンリレーになっていました。宛先はサーバ側で決める値なので
+設定から読みます。`config/mail.php` に次の 1 行を足してください。
+
+```php
+'notification_to' => env('MAIL_NOTIFICATION_TO'),
+```
+
+未設定のままだと送信は 503 で止まります（推測できる既定値は置いていません）。
 Gmail の場合は通常のログインパスワードではなく、アプリパスワードを発行して設定します。
 
 ### 2. Mailable クラスを作成する
