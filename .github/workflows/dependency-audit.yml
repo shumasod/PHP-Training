@@ -1,0 +1,152 @@
+name: Dependency Audit
+
+# 依存パッケージの既知の脆弱性を CI で検出する。
+#
+# このリポジトリでは nesbot/carbon 2.72.1 が CVE-2025-22145
+# (Carbon::setLocale への未検証入力による任意ファイル include) に
+# 該当したまま長く残っていた。GitHub の Dependabot は push のたびに
+# 警告を出していたが、警告はプッシュ時のメッセージに流れるだけで
+# PR を止めないため、気付かれないまま進んでいた。
+#
+# さらに learn_1/composer.json は authors[0].email が空文字で
+# スキーマ違反になっており、composer のサブコマンドが一つも
+# 実行できない状態だった。つまり手元で composer audit を試しても
+# エラーで終わるため、脆弱性の有無を確かめられなかった。
+#
+# 検出を人の注意力に任せず、PR を落とす形にする。
+#
+# 手元でも同じことを確認できる:
+#
+#     cd learn_1 && composer audit --locked
+#     cd new     && npm audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+  # 新しい脆弱性は、こちらが何も変更しなくても公表される。
+  # コードが動かない週があっても気付けるよう、定期実行も入れる。
+  schedule:
+    # 毎週月曜 04:17 UTC。
+    # 分を 0 にしないのは、毎時 0 分は実行が混み合って遅延しやすいため。
+    - cron: '17 4 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  composer:
+    name: composer audit
+    runs-on: ubuntu-latest
+
+    steps:
+      # Action をコミット SHA で固定する理由は php-lint.yml のコメント参照。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer
+
+      - name: Audit every composer.lock
+        run: |
+          set -uo pipefail
+
+          status=0
+          found=0
+
+          # composer.lock があるディレクトリすべてを対象にする。
+          # 章ごとに独立した composer.json が増えても自動で拾えるように、
+          # パスを固定で書かずに探す。
+          while IFS= read -r -d '' lock; do
+            dir=$(dirname "$lock")
+            found=$((found + 1))
+            echo "::group::composer audit ($dir)"
+
+            # --locked: vendor/ を用意せず composer.lock の内容だけを見る。
+            #           CI で install する必要が無く、速い。
+            if ! composer audit --locked --no-interaction --working-dir="$dir"; then
+              echo "::error file=${lock}::既知の脆弱性を含む依存があります"
+              status=1
+            fi
+
+            echo "::endgroup::"
+          done < <(
+            find . \
+              -path ./.git -prune -o \
+              -path '*/vendor' -prune -o \
+              -name composer.lock -print0
+          )
+
+          if [ "$found" -eq 0 ]; then
+            echo "composer.lock が見つかりませんでした。"
+          else
+            echo "Audited ${found} composer.lock file(s)."
+          fi
+
+          exit "$status"
+
+  npm:
+    name: npm audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+
+      - name: Audit every package-lock.json
+        run: |
+          set -uo pipefail
+
+          status=0
+          found=0
+
+          # npm audit はロックファイルが無いと ENOLOCK で失敗する。
+          #
+          #     npm error code ENOLOCK
+          #     npm error audit This command requires an existing lockfile.
+          #
+          # そのため package.json ではなく package-lock.json を探す。
+          # ロックファイルの無い package.json は、ここでは検査できない
+          # ことだけを伝えて止めない (監査できる状態にするのは別の作業)。
+          while IFS= read -r -d '' lock; do
+            dir=$(dirname "$lock")
+            found=$((found + 1))
+            echo "::group::npm audit ($dir)"
+
+            if ! (cd "$dir" && npm audit --audit-level=low); then
+              echo "::error file=${lock}::既知の脆弱性を含む依存があります"
+              status=1
+            fi
+
+            echo "::endgroup::"
+          done < <(
+            find . \
+              -path ./.git -prune -o \
+              -path '*/node_modules' -prune -o \
+              -name package-lock.json -print0
+          )
+
+          echo "Audited ${found} package-lock.json file(s)."
+
+          # ロックファイルを持たない package.json を一覧する (失敗はさせない)。
+          while IFS= read -r -d '' manifest; do
+            dir=$(dirname "$manifest")
+            if [ ! -f "$dir/package-lock.json" ]; then
+              echo "::notice file=${manifest}::ロックファイルが無いため npm audit を実行できません"
+            fi
+          done < <(
+            find . \
+              -path ./.git -prune -o \
+              -path '*/node_modules' -prune -o \
+              -name package.json -print0
+          )
+
+          exit "$status"
