@@ -8,11 +8,56 @@
 // -----------------------------------------------------------------------------
 
 // セキュリティ向上のため、環境変数から認証情報を読み込む
+//
+// 修正前の既定値には 2 つの問題があった。
+//
+//     'username' => getenv('DB_USER') ?: 'your_username',
+//     'password' => getenv('DB_PASSWORD') ?: '',
+//     'dbname'   => getenv('DB_NAME') ?: 'your_database',
+//
+// 1. DB_PASSWORD が未設定だと空パスワードで接続を試みる
+//
+//    空パスワードは「パスワードを使わない」という指定として
+//    そのまま mysqli へ渡る。root にパスワードが設定されていない
+//    MySQL が相手だと、設定漏れのまま接続が成功する。
+//    意図せず特権ユーザーで繋がっていることに気付けない。
+//    しかもこのファイルは接続後に CREATE TABLE まで実行する。
+//
+// 2. 'your_username' / 'your_database' というプレースホルダ
+//
+//    設定漏れを接続エラーとして遅れて知ることになり、
+//    原因も分かりにくい。
+//
+// 必要な環境変数が無ければ接続を試みずに止める。
+// db.php と secure_query.php に入れたのと同じ方針。
+$requiredEnv = ['DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME'];
+$databaseConfig = [];
+$missingEnv = [];
+foreach ($requiredEnv as $envKey) {
+    $envValue = getenv($envKey);
+    if ($envValue === false || $envValue === '') {
+        $missingEnv[] = $envKey;
+        continue;
+    }
+    $databaseConfig[$envKey] = $envValue;
+}
+
+if ($missingEnv !== []) {
+    // 足りない「変数名」だけを出す。値は出さない。
+    error_log('DB 接続情報が設定されていません: ' . implode(', ', $missingEnv));
+    http_response_code(500);
+    echo 'データベースの設定が未完了です。', PHP_EOL;
+
+    // exit('文字列') は終了コード 0 になる。
+    // 設定不備で正常終了を返すと、呼び出し元が成功と見なして進む。
+    exit(1);
+}
+
 $databaseConfig = [
-    'host' => getenv('DB_HOST') ?: 'localhost',         // データベースのホスト名 (e.g., 'localhost' or '127.0.0.1')
-    'username' => getenv('DB_USER') ?: 'your_username', // データベースのユーザー名
-    'password' => getenv('DB_PASSWORD') ?: '',          // データベースのパスワード (環境変数から取得)
-    'dbname' => getenv('DB_NAME') ?: 'your_database',   // データベース名
+    'host'     => $databaseConfig['DB_HOST'],
+    'username' => $databaseConfig['DB_USER'],
+    'password' => $databaseConfig['DB_PASSWORD'],
+    'dbname'   => $databaseConfig['DB_NAME'],
 ];
 
 $tableSchema = [
