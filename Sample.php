@@ -124,11 +124,82 @@ class MessageStorage {
             return $key = (string) file_get_contents($keyFile);
         }
 
-        $key = bin2hex(random_bytes(32));
-        file_put_contents($keyFile, $key, LOCK_EX);
-        chmod($keyFile, 0600);
+        if (!is_dir($dataDir) && !mkdir($dataDir, 0700, true) && !is_dir($dataDir)) {
+            throw new RuntimeException('データディレクトリを作成できません: ' . $dataDir);
+        }
 
-        return $key;
+        // 鍵ファイルの作り方について。
+        //
+        // 修正前はこう書いていた。
+        //
+        //     $key = bin2hex(random_bytes(32));
+        //     file_put_contents($keyFile, $key, LOCK_EX);
+        //     chmod($keyFile, 0600);
+        //
+        // 3 つの問題があった。
+        //
+        // 1. 書いた直後は他のユーザーから読める
+        //
+        //    file_put_contents() は umask に従った権限でファイルを作る。
+        //    chmod() は「作って書き終わったあと」に走るので、
+        //    その間だけ鍵が world-readable になる。
+        //
+        //      1) file_put_contents 直後 : 644
+        //      2) chmod 後               : 600
+        //      3) 先に 0600 にしてから書く: 600
+        //
+        //    この鍵が読まれると、保存済みの ip_hash から元の IP を
+        //    総当たりで復元できる（IPv4 は約 43 億通りしかない）。
+        //    共用ホスティングや、同じサーバで動く別のプロセスが相手だと
+        //    短い隙でも十分。
+        //
+        // 2. 同時に 2 本走ると鍵が上書きされる
+        //
+        //    どちらも「ファイルが無い」と判断して別々の鍵を生成し、
+        //    後から書いた方が残る。すると、それ以前に保存した
+        //    ip_hash はどの IP とも突き合わせられなくなる。
+        //    fopen の 'x' は「既にあれば失敗する」ので、
+        //    負けた側は相手が書いた鍵を読み直す。
+        //
+        // 3. 書き込みの失敗を確認していない
+        //
+        //    file_put_contents() が false を返しても鍵をそのまま返して
+        //    いた。保存されていないので次のリクエストでは別の鍵が
+        //    生成され、ip_hash が毎回変わる。
+        //    「同一人物かどうか」を判定するための値なのに役に立たない。
+        $newKey = bin2hex(random_bytes(32));
+
+        // 'x' は排他作成。既に存在すれば false を返す。
+        $handle = @fopen($keyFile, 'x');
+        if ($handle === false) {
+            // 競合で負けた、または作成できなかった。
+            // 相手が書いた鍵があればそれを使う。
+            if (is_readable($keyFile)) {
+                return $key = (string) file_get_contents($keyFile);
+            }
+
+            throw new RuntimeException('IP ハッシュ用の鍵を作成できません: ' . $keyFile);
+        }
+
+        try {
+            // 中身を書く前に権限を絞る。
+            if (!chmod($keyFile, 0600)) {
+                throw new RuntimeException('鍵ファイルの権限を設定できません: ' . $keyFile);
+            }
+
+            if (fwrite($handle, $newKey) === false) {
+                throw new RuntimeException('鍵ファイルを書き込めません: ' . $keyFile);
+            }
+        } catch (RuntimeException $e) {
+            // 中途半端なファイルを残さない。
+            fclose($handle);
+            @unlink($keyFile);
+            throw $e;
+        }
+
+        fclose($handle);
+
+        return $key = $newKey;
     }
 
     public function getMessages(): array {
