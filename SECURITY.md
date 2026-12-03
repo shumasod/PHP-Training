@@ -91,8 +91,21 @@ vim .env
 ### 6. .gitignore の追加
 
 **修正内容**:
-- `.env`ファイルをGit管理から除外
+- `.env`ファイルをGit管理から除外（`.env.*` も含め、`.env.example` だけを許可）
 - その他の機密情報や一時ファイルを除外
+- `vendor/` と `node_modules/` を**どの深さでも**除外
+
+最後の 1 点は当初 `/vendor/` と `/node_modules/` と書かれており、
+先頭スラッシュのためリポジトリ直下しか除外されていませんでした。
+このリポジトリは `learn_1/composer.json` や `new/package.json` のように
+章ごとに依存を持つので、`composer install` のあと `git add -A` すると
+`learn_1/vendor/` が入ってしまう状態でした。
+
+```
+$ git check-ignore -q learn_1/vendor/x && echo 除外される || echo 追跡対象になる
+追跡対象になる        # 修正前
+除外される            # 修正後
+```
 
 ## セキュリティのベストプラクティス
 
@@ -111,17 +124,67 @@ export DB_PASSWORD=your_secure_password
 
 ### HTTPS の使用
 
-本番環境では必ずHTTPSを使用してください。セッションクッキーは`session.cookie_secure`が有効になっているため、HTTPSが必要です。
+本番環境では必ず HTTPS を使用してください。
+
+ただし「`session.cookie_secure` が有効になっているため HTTPS が必要」という
+記述は正確ではなかったため訂正します。実際のコードは次のとおりです。
+
+```
+$ grep -rn "cookie_secure" --include=*.php . | grep -v vendor
+./SessionManager.php:44:        ini_set('session.cookie_secure', $this->isHttps() ? '1' : '0');
+./learn/sessiontest_1.php:4:   ini_set('session.cookie_secure', isHttpsRequest() ? '1' : '0');
+```
+
+どちらも**接続が HTTPS かどうかで切り替える**作りです。常に有効ではありません。
+
+これは意図した挙動です。Secure 属性の付いたクッキーは、ブラウザが
+平文 HTTP では保存・送信しません（`http://localhost` と `http://127.0.0.1`
+は安全なコンテキストとして扱われるため例外）。常に 1 にしておくと、
+localhost 以外の平文 HTTP で開いたときにセッションが黙って毎回
+作り直され、エラーも出ないまま動かなくなります。
+
+HTTPS が必要な理由は `cookie_secure` の設定ではなく、
+平文では通信内容とセッション ID がそのまま読めるからです。
 
 ### 定期的なセキュリティ監査
 
-定期的にコードをレビューし、以下の項目を確認してください：
+#### 自動で走るもの
+
+依存パッケージの既知の脆弱性は CI で検査しており、見つかると PR が落ちます
+（`.github/workflows/dependency-audit.yml`）。手元でも同じコマンドで確認できます。
+
+```sh
+cd learn_1 && composer audit --locked
+cd new     && npm audit
+```
+
+この検査を入れた経緯として、`nesbot/carbon` 2.72.1 が
+CVE-2025-22145（`Carbon::setLocale` への未検証入力による任意ファイル
+include）に該当したまま長く残っていました。GitHub の Dependabot は
+push のたびに警告を出していましたが、警告はプッシュ時のメッセージに
+流れるだけで PR を止めないため気付かれていませんでした。
+
+さらに `learn_1/composer.json` は `authors[0].email` が空文字で
+スキーマ違反になっており、`composer audit` 自体が実行できない状態でした。
+
+リポジトリ自体の壊れ方（構文エラー、`<?php` の欠落、拡張子なしの PHP、
+同名クラスの重複宣言）も CI で検査しています。
+
+```sh
+php tools/check-repo.php
+```
+
+#### 人が確認するもの
 
 1. すべてのユーザー入力が適切に検証・サニタイズされているか
 2. すべての出力が適切にエスケープされているか
 3. SQLクエリがプリペアドステートメントを使用しているか
 4. 機密情報がログに出力されていないか
 5. セッション管理が適切に実装されているか
+6. 「誰が何をしてよいか」の判定をサーバが行っているか
+   （残高・ユーザー ID・メールの宛先などをリクエストの値で決めていないか）
+7. 設定が欠けているときに、推測できる既定値で動き続けていないか
+   （空パスワードやプレースホルダで接続を試みていないか）
 
 ## 参考になるファイル
 
