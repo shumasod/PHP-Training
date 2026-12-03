@@ -8,6 +8,18 @@ use Illuminate\Support\Facades\Validator;
 // 初期クレジット。4 箇所に 1000 が直書きされていたのをまとめた。
 const INITIAL_CREDITS = 1000;
 
+// 1 回の発射にかかるクレジットと、各ポケットの払い出し。
+//
+// Game/Pachinko.tsx の GAME_CONFIG と同じ値。
+//
+//     LAUNCH_COST:   10
+//     POCKET_VALUES: [50, 100, 500, 100, 50]
+//
+// 「いくら引いていくら払うか」はサーバだけが知っていればよい値なので、
+// クライアントから受け取らずここに置く。
+const LAUNCH_COST = 10;
+const POCKET_VALUES = [50, 100, 500, 100, 50];
+
 /*
 |--------------------------------------------------------------------------
 | API Routes
@@ -32,102 +44,114 @@ Route::middleware(['api', 'throttle:api'])->group(function () {
         ]);
     });
 
-    // クレジットを更新
+    // 発射する（サーバが残高と抽選を持つ）
     //
-    // 【重要】このエンドポイントはクライアントが送ってきた残高を
-    // そのまま採用している。バリデーションは「0〜999999 の整数か」しか
-    // 見ていないので、
+    // 修正前はここに /update-credits があり、クライアントが送ってきた
+    // 残高をそのまま採用していた。
+    //
+    //     Route::post('/update-credits', function (Request $request) {
+    //         $validator = Validator::make($request->all(), [
+    //             'credits' => 'required|integer|min:0|max:999999'
+    //         ]);
+    //         ...
+    //         Session::put('user_credits', $request->input('credits'));
+    //
+    // 検証は「0〜999999 の整数か」しか見ていないので、
     //
     //     curl -X POST /api/update-credits -d 'credits=999999'
     //
-    // を投げるだけで残高を最大にできる。ゲームを一度もプレイせずに済む。
+    // を投げるだけで残高を最大にできた。ゲームを一度もプレイせずに済む。
     //
-    // 正しくは、サーバが残高を持ち、クライアントからは
-    // 「何が起きたか」だけを受け取って、サーバ側で計算する。
+    // この問題はコメントで指摘されていたが「学習用サンプルとして
+    // この形を残している」として実際には直っていなかった。
+    // Game/Pachinko.tsx は fetch を一度も呼んでおらず、
+    // このルート群を叩いているクライアントはリポジトリ内に無いため、
+    // 互換性を壊さずに直せる。
     //
-    //     POST /api/launch   -> サーバが LAUNCH_COST を引き、
-    //                           抽選もサーバで行って結果を返す
-    //
-    // クライアントに「いくらになったか」を決めさせてはいけない。
-    // 学習用サンプルとしてこの形を残しているが、
-    // 実際のアプリでこの実装を使わないこと。
-    Route::post('/update-credits', function (Request $request) {
-        $validator = Validator::make($request->all(), [
-            'credits' => 'required|integer|min:0|max:999999'
-        ]);
+    // クライアントから受け取るのは「発射した」という事実だけ。
+    // 残高の計算と抽選はサーバが行う。
+    Route::post('/launch', function (Request $request) {
+        $credits = (int) Session::get('user_credits', INITIAL_CREDITS);
 
-        if ($validator->fails()) {
+        if ($credits < LAUNCH_COST) {
             return response()->json([
                 'success' => false,
-                'message' => 'Invalid credit amount',
-                'errors' => $validator->errors()
-            ], 400);
+                'message' => 'クレジットが足りません。',
+                'credits' => $credits,
+            ], 409);
         }
 
-        $credits = $request->input('credits');
-        
-        // セッションに保存（本格的なアプリケーションではデータベースを使用）
+        // 抽選をサーバで行う。
+        //
+        // random_int() を使うのは、rand() が線形合同法で、
+        // いくつか出力を観測すると次の値を予測できるため。
+        // 当たり判定を先読みされると抽選の意味が無くなる。
+        $pocketIndex = random_int(0, count(POCKET_VALUES) - 1);
+        $payout = POCKET_VALUES[$pocketIndex];
+
+        $credits = $credits - LAUNCH_COST + $payout;
         Session::put('user_credits', $credits);
-        
-        // ゲーム履歴をログに保存（オプション）
-        $gameLog = Session::get('game_log', []);
-        $gameLog[] = [
-            'timestamp' => now()->toISOString(),
-            'credits' => $credits,
-            'action' => 'update_credits'
-        ];
-        Session::put('game_log', array_slice($gameLog, -100)); // 最新100件を保持
-        
-        return response()->json([
-            'success' => true,
-            'newCredits' => $credits,
-            'message' => 'Credits updated successfully'
-        ]);
-    });
 
-    // ゲームスコアを記録
-    Route::post('/record-score', function (Request $request) {
-        $validator = Validator::make($request->all(), [
-            'score' => 'required|integer|min:0',
-            'multiplier' => 'required|integer|min:1',
-            'pocket_index' => 'required|integer|min:0|max:4'
-        ]);
-
-        if ($validator->fails()) {
-            return response()->json([
-                'success' => false,
-                'errors' => $validator->errors()
-            ], 400);
-        }
-
-        // ここも /update-credits と同じで、スコアをクライアントが決めている。
-        // 統計・ランキングに使うなら、サーバ側で抽選して算出した値を
-        // 記録しなければ意味がない。
-        $score = (int) $request->input('score');
-        $pocketIndex = (int) $request->input('pocket_index');
-
-        // $multiplier は受け取っているが一度も使われていなかったため
-        // 参照をやめた（バリデーションは互換のため残している）。
-        
-        // ゲーム統計を更新
+        // 統計もサーバが算出した値で更新する。
         $stats = Session::get('game_stats', [
             'total_games' => 0,
             'total_score' => 0,
             'highest_score' => 0,
-            'pocket_hits' => [0, 0, 0, 0, 0]
+            'pocket_hits' => [0, 0, 0, 0, 0],
         ]);
-        
         $stats['total_games']++;
-        $stats['total_score'] += $score;
-        $stats['highest_score'] = max($stats['highest_score'], $score);
+        $stats['total_score'] += $payout;
+        $stats['highest_score'] = max($stats['highest_score'], $payout);
         $stats['pocket_hits'][$pocketIndex]++;
-        
         Session::put('game_stats', $stats);
-        
+
+        $gameLog = Session::get('game_log', []);
+        $gameLog[] = [
+            'timestamp'    => now()->toISOString(),
+            'action'       => 'launch',
+            'cost'         => LAUNCH_COST,
+            'pocket_index' => $pocketIndex,
+            'payout'       => $payout,
+            'credits'      => $credits,
+        ];
+        Session::put('game_log', array_slice($gameLog, -100));
+
         return response()->json([
-            'success' => true,
-            'stats' => $stats
+            'success'      => true,
+            'pocket_index' => $pocketIndex,
+            'payout'       => $payout,
+            'credits'      => $credits,
         ]);
+    });
+
+    // 旧 /update-credits は残高をクライアントに決めさせる作りだったため
+    // 廃止した。古いクライアントが残っていた場合に黙って成功させず、
+    // 410 を返して移行先を伝える。
+    Route::post('/update-credits', function () {
+        return response()->json([
+            'success' => false,
+            'message' => 'このエンドポイントは廃止されました。POST /api/launch を使用してください。',
+        ], 410);
+    });
+
+    // 旧 /record-score も廃止した。
+    //
+    // 修正前はスコア・倍率・ポケット番号をクライアントから受け取って
+    // そのまま統計に積んでいた。
+    //
+    //     'score' => 'required|integer|min:0',
+    //     'multiplier' => 'required|integer|min:1',
+    //     'pocket_index' => 'required|integer|min:0|max:4'
+    //
+    // 範囲しか見ていないので、好きなスコアを好きな回数送れる。
+    // 統計やランキングに使うなら、サーバ側で抽選して算出した値を
+    // 記録しなければ意味がない。
+    // 統計の更新は /launch が行う。
+    Route::post('/record-score', function () {
+        return response()->json([
+            'success' => false,
+            'message' => 'このエンドポイントは廃止されました。統計は POST /api/launch が更新します。',
+        ], 410);
     });
 
     // ゲーム統計を取得
