@@ -1,10 +1,53 @@
 <?php
-// 環境変数からデータベース接続情報を取得（推奨）
-// 実際の環境では.envファイルや環境設定から読み込むことを推奨
-$host = getenv('DB_HOST') ?: 'your_host';
-$dbname = getenv('DB_NAME') ?: 'your_db';
-$user = getenv('DB_USER') ?: 'your_user';
-$password = getenv('DB_PASSWORD') ?: 'your_password';
+
+declare(strict_types=1);
+
+// 環境変数からデータベース接続情報を取得する。
+//
+// 修正前はプレースホルダを既定値にしていた。
+//
+//     $host = getenv('DB_HOST') ?: 'your_host';
+//     $password = getenv('DB_PASSWORD') ?: 'your_password';
+//
+// 環境変数を設定し忘れると、この値のまま接続を試みる。
+//
+//     $ php -r '$password = getenv("DB_PASSWORD") ?: "your_password";
+//               $host = getenv("DB_HOST") ?: "your_host";
+//               printf("host=%s password=%s\n", $host, $password);'
+//     host=your_host password=your_password
+//
+// 「設定が無いのでとりあえずこの値で繋ぐ」という挙動は、
+// 設定漏れを接続エラーとして遅れて知ることになり、
+// しかも原因が分かりにくい。
+// 必要な環境変数が無ければその場で止める。
+$required = ['DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASSWORD'];
+$config = [];
+$missing = [];
+foreach ($required as $key) {
+    $value = getenv($key);
+    if ($value === false || $value === '') {
+        $missing[] = $key;
+        continue;
+    }
+    $config[$key] = $value;
+}
+
+if ($missing !== []) {
+    // 足りない「変数名」は出すが、値は一切出さない。
+    error_log('DB 接続情報が設定されていません: ' . implode(', ', $missing));
+    http_response_code(500);
+    echo 'データベースの設定が未完了です。', PHP_EOL;
+
+    // exit('文字列') は終了コード 0 になる。
+    // 設定不備で「正常終了」を返すと、呼び出し元のスクリプトや
+    // バッチが成功したものとして次へ進んでしまう。
+    exit(1);
+}
+
+$host = $config['DB_HOST'];
+$dbname = $config['DB_NAME'];
+$user = $config['DB_USER'];
+$password = $config['DB_PASSWORD'];
 $charset = 'utf8mb4'; // 文字セットを明示的に指定（SQLインジェクション対策の一部）
 
 try {
@@ -63,8 +106,27 @@ try {
     echo 'システムエラーが発生しました。管理者にお問い合わせください。';
     
     // デバッグ時のみ詳細エラーを表示（本番環境では削除または無効化）
+    //
+    // 修正前は例外メッセージを素のまま HTML に埋めていた。
+    //
+    //     echo '<pre>デバッグ情報: ' . $e->getMessage() . '</pre>';
+    //
+    // 例外メッセージは PDO とドライバが組み立てる文字列で、
+    // クエリ本文やパラメータの一部が混ざる。
+    // HTML として解釈される文字が入れば、そのまま出てしまう。
+    //
+    //   未エスケープ: <pre>デバッグ情報: SQLSTATE[HY000]
+    //                 <img src=x onerror=alert(1)> near "users_email"</pre>
+    //   エスケープ後: <pre>デバッグ情報: SQLSTATE[HY000]
+    //                 &lt;img src=x onerror=alert(1)&gt; near &quot;users_email&quot;</pre>
+    //
+    // このファイルの $email は固定値なので今すぐ悪用できる形では
+    // ないが、「デバッグ出力はエスケープしなくてよい」という例を
+    // 残すとそのまま真似される。
     if (getenv('APP_DEBUG') === 'true') {
-        echo '<pre>デバッグ情報: ' . $e->getMessage() . '</pre>';
+        echo '<pre>デバッグ情報: '
+            . htmlspecialchars($e->getMessage(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')
+            . '</pre>';
     }
     
     exit; // エラー発生時は処理を終了
