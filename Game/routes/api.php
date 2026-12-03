@@ -211,7 +211,7 @@ Route::middleware(['auth:sanctum'])->group(function () {
     // ユーザープロフィール更新
     Route::post('/profile', function (Request $request) {
         $user = $request->user();
-        
+
         $validator = Validator::make($request->all(), [
             'nickname' => 'string|max:20',
             'favorite_pocket' => 'integer|min:0|max:4'
@@ -227,9 +227,39 @@ Route::middleware(['auth:sanctum'])->group(function () {
         // プロフィール更新ロジック
         // ...
 
+        // レスポンスにはクライアントが必要とする項目だけを入れる。
+        //
+        // 修正前は
+        //
+        //     return response()->json([
+        //         'success' => true,
+        //         'user' => $user
+        //     ]);
+        //
+        // と User モデルをそのまま渡していた。
+        // Eloquent のモデルを JSON にすると、$hidden に挙げた列を除いた
+        // 「全列」が出る。つまり何が外へ出るかは、このエンドポイントでは
+        // なくモデル側の $hidden 定義次第になる。
+        //
+        // App\Models\User はこのリポジトリに含まれていないため、
+        // 実際に何が含まれるかはここでは確認できない。
+        // Laravel の標準スキャフォールドは
+        //
+        //     protected $hidden = ['password', 'remember_token'];
+        //
+        // を持つが、$hidden を書き忘れたり、あとから列を足したときに
+        // 追記を忘れると、そのまま外へ出る。
+        // メールアドレスや is_admin のような列は $hidden の対象外なので、
+        // 標準の定義のままでも出てしまう。
+        //
+        // 「出さないものを列挙する」のではなく「出すものを列挙する」。
+        // 列を足してもレスポンスは勝手に増えない。
         return response()->json([
             'success' => true,
-            'user' => $user
+            'user' => [
+                'id'       => $user->id,
+                'nickname' => $user->nickname ?? null,
+            ],
         ]);
     });
 });
