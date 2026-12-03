@@ -2,6 +2,10 @@
 
 declare(strict_types=1);
 
+// h() は learn_2 の 3 ファイルで重複宣言されていた。
+// 経緯は learn/form_security.php のコメントを参照。
+require_once __DIR__ . '/../learn/form_security.php';
+
 // 注意: declare(strict_types=1) はファイルの先頭でしか使えないため、
 // 従来ここより前に置かれていた <div id="rss"> は下の出力側へ移した。
 
@@ -30,16 +34,6 @@ $feedUrls = [
 
 date_default_timezone_set('Asia/Tokyo');
 
-/**
- * HTML エスケープ。
- *
- * フィードの中身は「外部サイトが自由に決められる文字列」なので、
- * 自サイトのユーザー入力と同じ扱いで必ずエスケープする。
- */
-function h(?string $value): string
-{
-    return htmlspecialchars($value ?? '', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-}
 
 /**
  * href に埋め込んでよい URL かどうかを判定する。

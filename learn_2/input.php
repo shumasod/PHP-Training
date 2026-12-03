@@ -3,6 +3,10 @@ session_start();
 
 require_once __DIR__ . '/../learn/validation.php';
 require_once __DIR__ . '/../learn/security_headers.php';
+// h() と verifyCsrfToken() は input.php / input2.php / rss.php で
+// 同じ内容が重複宣言されていた。共通化ファイルへ移した。
+// 経緯は learn/form_security.php のコメントを参照。
+require_once __DIR__ . '/../learn/form_security.php';
 
 // 修正前はここで X-FRAME-OPTIONS だけを送っていた。
 // CSP も X-Content-Type-Options も Referrer-Policy も無かったため、
@@ -22,47 +26,7 @@ sendSecurityHeaders();
 // }
 
 // ファンクション　string型変数
-function h(?string $str): string
-{
-    // PHP 8.1 以降、htmlspecialchars() に null を渡すと Deprecated になる。
-    // ENT_SUBSTITUTE を足して、不正な UTF-8 バイト列は空文字ではなく
-    // 置換文字へ落とす（空文字になるとエスケープが素通りしたように見えるため）。
-    return htmlspecialchars($str ?? '', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-}
 
-/**
- * CSRF トークンを検証する。
- *
- * 修正前は次のように書かれていた。
- *
- *     if (verifyCsrfToken())
- *
- * この比較には 2 つの問題がある。
- *
- * 1. トークン検証を素通りできる
- *    どちらのキーも未定義だと、PHP 8 では Warning が出たうえで
- *    両辺とも null になり、null === null が true になる。
- *    つまりセッションにトークンが無い状態で、csrf を一切含まない
- *    POST を送ると検証を通過してしまう。
- *
- * 2. タイミング攻撃に対して安全でない
- *    === は最初に異なるバイトが見つかった時点で false を返すため、
- *    比較にかかる時間からトークンを 1 バイトずつ推測できる。
- *    hash_equals() は長さに比例した一定時間で比較する。
- */
-function verifyCsrfToken(): bool
-{
-    $sessionToken = $_SESSION['csrfToken'] ?? '';
-    $postedToken  = $_POST['csrf'] ?? '';
-
-    // 空同士が一致してしまわないよう、実在することを先に確認する。
-    if (!is_string($sessionToken) || $sessionToken === ''
-        || !is_string($postedToken) || $postedToken === '') {
-        return false;
-    }
-
-    return hash_equals($sessionToken, $postedToken);
-}
 
 // 入力、確認、完了　input.php, confirm.php, thanks.php
 // CSRF 偽物のinput.php→悪意のあるページ
