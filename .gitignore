@@ -39,7 +39,18 @@ temp/
 cache/
 
 # Composerの依存関係
-/vendor/
+#
+# 先頭スラッシュを付けないこと。
+# 修正前は /vendor/ と書いていたため、リポジトリ直下しか無視されず
+# サブプロジェクトの vendor が追跡対象として残っていた。
+#
+#     $ git check-ignore -q learn_1/vendor/x && echo 無視 || echo 追跡対象
+#     追跡対象
+#
+# このリポジトリは learn_1/composer.json, new/package.json のように
+# 章ごとに依存を持つため、依存は必ずサブディレクトリへ入る。
+# composer install のあと git add -A すると vendor 一式が入ってしまう。
+vendor/
 composer.phar
 
 # 注意: composer.lock はコミットする。
@@ -50,6 +61,7 @@ composer.phar
 # (ライブラリを配布する場合のみ除外してよい)
 
 # Node.js
-/node_modules/
+# vendor/ と同じ理由で先頭スラッシュを付けない。
+node_modules/
 npm-debug.log*
 yarn-error.log*
