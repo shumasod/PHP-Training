@@ -17,20 +17,53 @@ class MailController extends Controller
     {
         // 入力の検証。
         //
-        // 修正前は $request->title などを検証せずそのまま使っていた。
-        // recipient_email に至っては、任意のアドレスへメールを送れるため
-        // このエンドポイントがオープンリレーとして悪用できる状態だった。
-        // 少なくとも形式の検証と長さの上限は必須。
+        // recipient_email を受け取らなくなった点が本質的な変更。
         //
-        // 宛先を利用者が自由に指定できてよいかは要件次第だが、
-        // 通常は「ログイン中のユーザー宛」「管理者宛」のように
-        // サーバ側で決めるべき値。
+        // 修正前はリクエストの recipient_email をそのまま Mail::to() に
+        // 渡していた。形式の検証 (email:rfc, max:255) は入っていたが、
+        // 「正しい形式のアドレスなら誰にでも送れる」ことは変わらない。
+        // ルート側に auth も無いので、
+        //
+        //     POST /mail/send
+        //     recipient_email=victim@example.com&name=...&title=...&body=...
+        //
+        // を投げるだけで、このアプリのドメインと SMTP アカウントを使って
+        // 任意の宛先へ任意の本文を送れた。オープンリレーそのもので、
+        // 迷惑メールやフィッシングの踏み台にされると
+        // 送信ドメインの評価が落ち、SMTP プロバイダから止められる。
+        //
+        // 以前の修正でこの問題はコメントに書いたものの、
+        // 「要件次第」として実際には直していなかった。ここで直す。
+        //
+        // 宛先はサーバ側で決める。
+        // notification.blade.php が本文に「送信者情報」を出していることから、
+        // これは利用者が送り、サイト運営者が受け取る問い合わせ系の通知。
+        // 送信先は設定から読む。
         $validated = $request->validate([
-            'recipient_email' => ['required', 'email:rfc', 'max:255'],
-            'title'           => ['required', 'string', 'max:255'],
-            'body'            => ['required', 'string', 'max:5000'],
-            'name'            => ['required', 'string', 'max:100'],
+            'title' => ['required', 'string', 'max:255'],
+            'body'  => ['required', 'string', 'max:5000'],
+            'name'  => ['required', 'string', 'max:100'],
         ]);
+
+        // 送信先が設定されていなければ送らない。
+        //
+        // 「設定が無いからとりあえずどこかに送る」という既定値を置くと、
+        // 設定漏れに気付かないまま意図しない宛先へ送り続けることになる。
+        // 推測できる既定値 (admin@... など) も置かない。
+        $recipient = config('mail.notification_to');
+        if (!is_string($recipient) || $recipient === '') {
+            Log::error('通知メールの送信先が設定されていません (mail.notification_to)');
+
+            return response()->json([
+                'message' => 'メール送信の設定が未完了です。',
+            ], 503);
+        }
+
+        // 利用者本人に送る仕様にする場合は、ルートに 'auth' を付けたうえで
+        //
+        //     $recipient = $request->user()->email;
+        //
+        // とする。いずれにしてもリクエストの値は使わない。
 
         try {
             $mailData = [
@@ -39,7 +72,7 @@ class MailController extends Controller
                 'name'  => $validated['name'],
             ];
 
-            Mail::to($validated['recipient_email'])
+            Mail::to($recipient)
                 ->send(new NotificationMail($mailData));
 
             return response()->json([
