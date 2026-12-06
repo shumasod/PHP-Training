@@ -1,16 +1,13 @@
 {
     "name": "user/composertest",
+    "description": "Composer と nesbot/carbon の練習用",
+    "type": "project",
+    "license": "MIT",
     "autoload": {
         "psr-4": {
             "User\\Composertest\\": "src/"
         }
     },
-    "authors": [
-        {
-            "name": "",
-            "email": ""
-        }
-    ],
     "require": {
         "nesbot/carbon": "^2.72"
     }
