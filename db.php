@@ -33,10 +33,58 @@ function getPdoConnection(): PDO
 {
     // 認証情報はソースに直書きせず、環境変数から読み込む
     $driver = dbDriver();
+
+    // 修正前の既定値には 2 つの問題があった。
+    //
+    //     $dbname   = getenv('DB_NAME') ?: 'your_database';
+    //     $user     = getenv('DB_USER') ?: 'your_user';
+    //     $password = getenv('DB_PASSWORD') ?: '';
+    //
+    // 1. DB_PASSWORD が未設定だと空パスワードで接続を試みる
+    //
+    //    空パスワードは「パスワードを使わない」という指定として
+    //    そのままサーバへ送られる。root にパスワードが設定されて
+    //    いない MySQL が相手だと、設定漏れのまま接続が成功する。
+    //    意図せず特権ユーザーで繋がっていることに気付けない。
+    //
+    // 2. 'your_database' / 'your_user' というプレースホルダ
+    //
+    //    設定漏れを「接続エラー」として遅れて知ることになり、
+    //    しかも原因が分かりにくい。
+    //
+    // sqlite はファイルパスだけで接続できるため、
+    // 認証情報を要求するのは mysql / pgsql のときだけにする。
     $host = getenv('DB_HOST') ?: '127.0.0.1';
-    $dbname = getenv('DB_NAME') ?: 'your_database';
-    $user = getenv('DB_USER') ?: 'your_user';
-    $password = getenv('DB_PASSWORD') ?: '';
+
+    $required = $driver === 'sqlite'
+        ? ['DB_NAME']
+        : ['DB_NAME', 'DB_USER', 'DB_PASSWORD'];
+
+    $config = [];
+    $missing = [];
+    foreach ($required as $key) {
+        $value = getenv($key);
+        if ($value === false || $value === '') {
+            $missing[] = $key;
+            continue;
+        }
+        $config[$key] = $value;
+    }
+
+    if ($missing !== []) {
+        // 足りない「変数名」だけを出す。値は出さない。
+        error_log('DB 接続情報が設定されていません: ' . implode(', ', $missing));
+        http_response_code(500);
+        echo 'データベースの設定が未完了です。', PHP_EOL;
+
+        // exit('文字列') は終了コード 0 になる。
+        // 設定不備で正常終了を返すと、呼び出し元が成功と見なして進む。
+        exit(1);
+    }
+
+    $dbname = $config['DB_NAME'];
+    $user = $config['DB_USER'] ?? '';
+    $password = $config['DB_PASSWORD'] ?? '';
 
     // ポートの既定値はドライバごとに違う
     $port = getenv('DB_PORT') ?: ($driver === 'pgsql' ? '5432' : '3306');
