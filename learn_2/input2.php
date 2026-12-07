@@ -147,6 +147,29 @@ if (!empty($_POST['btn_submit'])) {
 
     <?php if ($pageFlag === 1): ?>
     <?php if (verifyCsrfToken()): ?>
+    <?php
+    // セッション固定攻撃対策としてセッションIDを再生成する。
+    //
+    // 修正前は input2.php に session_regenerate_id() が 1 つも
+    // 無かった。learn_2/input.php は同じ 2 箇所 (確認画面と完了画面)
+    // で呼んでいるので、同じ流れの 2 ファイルで対策が片方だけに
+    // 入っている状態だった。
+    //
+    //     $ grep -c 'session_regenerate_id' learn_2/input.php learn_2/input2.php
+    //     learn_2/input.php:2
+    //     learn_2/input2.php:0
+    //
+    // 攻撃者が先に発行させたセッション ID を被害者に使わせると
+    // (URL に埋める、サブドメインからクッキーを書く、など)、
+    // 被害者がフォームを進めても ID が変わらないため、
+    // 攻撃者は同じ ID で同じセッションを共有できる。
+    // 入力途中の氏名・メールアドレス・問い合わせ内容が
+    // セッションに載る作りなら、それを覗けることになる。
+    //
+    // 引数の true は古いセッションファイルを削除する指定。
+    // 省略すると古い ID でもセッションが残り続ける。
+    session_regenerate_id(true);
+    ?>
     <form method="POST" action="input2.php">
         <div class="container">
             <div class="row">
@@ -219,6 +242,11 @@ if (!empty($_POST['btn_submit'])) {
 
     <?php if ($pageFlag === 2): ?>
         <?php if (verifyCsrfToken()): ?>
+            <?php
+            // 確認画面と同じ理由でここでも再生成する。
+            // 理由は pageFlag === 1 側のコメントを参照。
+            session_regenerate_id(true);
+            ?>
             送信が完了しました。
             <?php unset($_SESSION['csrfToken']); ?>
         <?php endif; ?>
