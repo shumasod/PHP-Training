@@ -73,17 +73,59 @@ trait FormRequestTrait
      * StoreUserRequest から呼ばれているが、修正前のトレイトには
      * 定義が無く Call to undefined method で落ちていた。
      *
+     * 除外するレコードは引数で受け取る。
+     *
+     * 修正前はこう書いていた。
+     *
+     *     Rule::unique('users', 'email')->ignore($this->user()?->getKey()),
+     *
+     * これは「ログイン中のユーザー」と「更新しようとしているレコード」を
+     * 同じものとして扱っている。自分のプロフィールを更新する場面では
+     * 正しいが、それ以外では間違う。
+     *
+     * 新規作成の場合 (StoreUserRequest はまさにこれ) は、
+     * $this->user() は作成を行っている管理者であって、
+     * 作られるレコードではない。つまり「管理者自身の行」が
+     * 重複判定から除外されるので、管理者と同じメールアドレスを持つ
+     * 別アカウントを作れてしまう。
+     *
+     *   前提: id=1 が admin@example.com、ログイン中の管理者も id=1
+     *
+     *   修正前 (ignore=1):
+     *     新規作成で email=admin@example.com -> 検証を通る (重複が作れてしまう)
+     *     新規作成で email=taro@example.com  -> 弾かれる
+     *
+     *   修正後 (新規作成では ignore を付けない):
+     *     新規作成で email=admin@example.com -> 弾かれる (正しい)
+     *     新規作成で email=taro@example.com  -> 弾かれる
+     *
+     *   修正後 (自分のレコードの更新で ignore=1 を明示):
+     *     id=1 の更新で email=admin@example.com -> 検証を通る (自分なので正しい)
+     *
+     * メールアドレスが重複すると、ログインやパスワード再設定が
+     * 「どちらのアカウントか」を決められなくなる。
+     *
+     * 管理者が他人のレコードを更新する場合も同じで、渡すべきなのは
+     * 更新対象の主キーであって $this->user() ではない。
+     *
+     * @param int|string|null $ignoreKey 重複判定から除外する主キー。
+     *                                   新規作成では渡さない (null)。
      * @return array<int, mixed>
      */
-    protected function uniqueEmailRule()
+    protected function uniqueEmailRule($ignoreKey = null)
     {
+        $unique = Rule::unique('users', 'email');
+
+        if ($ignoreKey !== null) {
+            $unique->ignore($ignoreKey);
+        }
+
         return [
             'required',
             'string',
             'email:rfc',
             'max:255',
-            // 更新時は自分自身のレコードを重複判定から除外する
-            Rule::unique('users', 'email')->ignore($this->user()?->getKey()),
+            $unique,
         ];
     }
 

@@ -52,7 +52,15 @@ class StoreUserRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'email' => $this->uniqueEmailRule(), // FormRequestTraitのメソッドを呼び出す
+            // 新規作成なので除外するレコードは無い。
+            // 引数を渡さないこと。修正前のトレイトは
+            // $this->user()->getKey() を自動で除外していたため、
+            // 作成を行っている管理者と同じメールアドレスの
+            // アカウントを作れてしまっていた。
+            // 自分のレコードを更新する画面では
+            // $this->uniqueEmailRule($this->user()->getKey()) のように
+            // 更新対象の主キーを明示して渡す。
+            'email' => $this->uniqueEmailRule(),
             'name' => ['required', 'string', 'max:100'],
             'password' => ['required', 'string', 'min:8', 'confirmed'],
             'role' => ['required', 'string', 'in:user,admin,editor'],
